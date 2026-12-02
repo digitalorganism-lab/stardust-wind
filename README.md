@@ -1,6 +1,6 @@
 # stardust_wind
 
-A study of digital wind and stardust, exploring the feeling of a crisp breeze through iridescent ripples and shimmering light\.
+Testing the organic hesitation of the shivering stardust; mirroring the tremor of a maple twig\.
 
 ---
 

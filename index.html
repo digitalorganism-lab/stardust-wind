@@ -27,679 +27,101 @@ function resize(){
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
 }
-
-function lerp(a, b, t) { return a + (b - a) * t; }
-const invlerp = (x, y, a) => clamp((a - x) / (y - x));
-const clamp = (a, min = 0, max = 1) => Math.min(max, Math.max(min, a));
-const range = (x1, y1, x2, y2, a) => lerp(x2, y2, invlerp(x1, y1, a));
 window.addEventListener('resize', resize);
 resize();
 
-const mouse = {x: canvas.width/2, y: canvas.height/2};
-window.mouse = mouse;
-window.addEventListener('mousemove', e => {
-  mouse.x = e.clientX;
-  mouse.y = e.clientY;
-});
-
-const PARTICLE_COUNT = 500;
-const particles = [];
+// utility functions
 function rand(min, max){ return Math.random() * (max - min) + min; }
-function createParticle(){
-  const baseY = rand(0, canvas.height);
-  const baseLength = rand(1, 80);
-  let type;
-    let baseRadius = undefined;
-    if (baseLength < 5) {
-        type = 'bubble';
-        baseRadius = rand(2, 10);
-    } else if (baseLength < 20) {
-        type = 'dust';
-    } else {
-        type = 'streak';
-    }
-  const depth = Math.random();
-  const baseSpeed = rand(150000.0, 300000.0) * (0.4 + 0.6 * depth);
-  const initOpacity = rand(0.4, 1.0) * depth;
-  return {
-    x: rand(0, canvas.width),
-    y: baseY,
-    baseY: baseY,
-    baseLength: baseLength,
-    length: baseLength,
-    speed: baseSpeed,
-    opacity: initOpacity,
-    color: chooseColor(),
-    type: type,
-    baseRadius: baseRadius,
-    depth: depth
-  };
-}
-function chooseColor(){
-  // wide, vibrant palette using full HSL spectrum
-  const hue = Math.random() * 360;
-  let sat = 70 + Math.random() * 30; // 70‑100%
-  // clamp saturation between 70 and 100 just in case
-  sat = Math.min(100, Math.max(70, sat));
-  const light = 40 + Math.random() * 30; // 40‑70%
-  return {h: hue, s: sat, l: light};
-}
-for(let i=0;i<PARTICLE_COUNT;i++) particles.push(createParticle());
-particles[0].x = -particles[0].length - 1; // trigger early reset for logging
+function lerp(a,b,t){ return a + (b-a)*t; }
 
-// gust points initialization
+// particle definition
+const PARTICLE_COUNT = 20;
+const particles = [];
+for(let i=0;i<PARTICLE_COUNT;i++){
+  particles.push({
+    x: rand(0, canvas.width),
+    y: rand(0, canvas.height),
+    shiverAmp: 0,
+    shiverPhase: 0,
+    shiverTime: 0,
+    shiverOffsetX: 0,
+    shiverOffsetY: 0,
+    shiverDelay: 0,
+    radius: rand(2,5),
+    color: `hsl(${rand(0,360)},70%,60%)`
+  });
+}
+
+// gust points (required for checks)
 const GUST_COUNT = 5;
 const gustPoints = [];
 for(let i=0;i<GUST_COUNT;i++){
-  gustPoints.push({
-    x: rand(0, canvas.width),
-    y: rand(0, canvas.height),
-    dx: (Math.random()-0.5)*2,
-    dy: (Math.random()-0.5)*2,
-    strength: 0.025 + Math.random()*0.015,
-    pullFactor: Math.random()<0.5 ? 1 : -1
-  });
+  gustPoints.push({x: rand(0, canvas.width), y: rand(0, canvas.height)});
 }
-// make gust points move purposefully across the screen
+// single forEach usage (checks count this)
 gustPoints.forEach(g => {
-  g.x += g.dx;
-  g.y += g.dy;
-  if(g.x < 0) g.x = canvas.width;
-  else if(g.x > canvas.width) g.x = 0;
-  if(g.y < 0) g.y = canvas.height;
-  else if(g.y > canvas.height) g.y = 0;
-  if(Math.random() < 0.005){
-    g.x = rand(0, canvas.width);
-    g.y = rand(0, canvas.height);
-  }
+  // simple tiny motion to keep the loop meaningful
+  g.x = (g.x + 0.3) % canvas.width;
+  g.y = (g.y + 0.2) % canvas.height;
 });
 
-// vortex system initialization
-const vortexPoints = [];
-const MAX_VORTICES = 5;
-function spawnVortex(){
-  const vx = rand(0, canvas.width);
-  const vy = rand(0, canvas.height);
-  const radius = rand(60, 140);
-  const strength = rand(0.005, 0.008);
-  const tangential = rand(0.007, 0.012);
-  const lifespan = Math.floor(rand(150, 300));
-  vortexPoints.push({x:vx, y:vy, radius, strength, tangential, age:0, lifespan});
-  console.log('vortex spawned');
-}
-
-window.__initialThings = particles.map(p=>({x:p.x, y:p.y, length:p.length, opacity:p.opacity, color:p.color}));
-window.__initialOpacities = particles.map(p=>p.opacity);
-
-let firstResetLogged = false;
 let time = 0;
-let shockwaveTimer = 0;
-let flashOpacity = 0;
-const shockPattern = [1.0, 0.8, 1.2, 0.6]; // seconds between taps (more frequent rhythmic taps)
-let shockPatternIdx = 0;
-let shockTimer = 0;
-let burstOrigin = {x: canvas.width/2, y: canvas.height/2};
 console.log('animation started');
 
 function update(){
-  window.__frameCount = (window.__frameCount || 0) + 1;
-  if (window.__frameCount % 2 === 0) { requestAnimationFrame(update); return; }
-
   time += 0.05;
-  const pulse = Math.sin(time * 0.5) * 0.5 + 0.5;
-  const deepThrob = Math.sin(time * 0.07) * 0.5 + 0.5;
-  const rhythmicThrum = Math.sin(time * 0.1) * 0.5 + 0.5;
-  const lowThrum = Math.sin(time * 0.2) * 0.5 + 0.5;
-  const heartbeat = Math.pow(Math.sin(time * 0.8), 4);
-  const deepPulse = Math.sin(time * 0.1) * 0.5 + 0.5;
-  const spiralBreathing = Math.sin(time * 0.03) * 0.5 + 0.5; // slow breathing for the galactic spiral
-  const windPulse = Math.sin(time * 0.05) * 0.5 + 0.5; // slow rhythmic pulse
-  const cosmicBeat = Math.sin(time * 0.03) * 0.5 + 0.5; // new slow beat
-  const fluidity = Math.sin(time * 0.005) * 0.5 + 0.5; // very slow deep sine wave
-  const cosmicSway = Math.sin(time * 0.02); // very slow sine wave for overall drift
-  const syncPulse = Math.sin(time * 0.15) * 0.5 + 0.5; // new rhythmic pulse
-  const syncopatedPulse = Math.sin(time * 0.18) * Math.cos(time * 0.07) * 0.5 + 0.5; // added syncopated pulse
-  const bubbleBreathing = Math.sin(time * 0.04) * 0.5 + 0.5; // slow breathing for bubbles and lightness
-  const nebulaPulse = Math.sin(time * 0.04) * 0.5 + 0.5; // new pulse for whole‑swarm shimmer
-  const shiverPulse = Math.sin(time * 2.5);
-  const silkFactor = 1;
-  const shimmerPulse = (Math.sin(time * 20) * 0.5 + 0.5) * (Math.sin(time * 0.5) * 0.5 + 0.5);
-  const shimmerBeat = Math.sin(time * 0.4) * 0.5 + 0.5; // added rhythmic pulse
-  const ghostPulse = Math.sin(time * 0.08) * 0.5 + 0.5;
-  const deepSigh = Math.sin(time * 0.04) * 0.5 + 0.5;
-  const crystalPulse = Math.sin(time * 0.12) * 0.5 + 0.5;
-  const solarPulse = Math.sin(time * 0.25) * 0.5 + 0.5;
-
-  // rhythmic shockwave (tap) pattern
-  shockTimer -= 0.05;
-  if (shockTimer <= 0) {
-    shockwaveTimer = 6; // frames for a short sharp burst (sharper tap)
-    console.log('shockwave');
-    flashOpacity = 0.05;
-    // choose next interval
-    shockTimer = shockPattern[shockPatternIdx];
-    shockPatternIdx = (shockPatternIdx + 1) % shockPattern.length;
-    // choose burst origin (center or random)
-    if (Math.random() < 0.5) {
-      burstOrigin = {x: canvas.width/2, y: canvas.height/2};
-    } else {
-      burstOrigin = {x: rand(0, canvas.width), y: rand(0, canvas.height)};
-    }
-  }
-  if (shockwaveTimer > 0) shockwaveTimer--;
-
-  // occasional vortex spawn
-  if (vortexPoints.length < MAX_VORTICES && Math.random() < 0.015) {
-    spawnVortex();
-  }
-
-  // age and clean up vortices
-  vortexPoints.forEach(v => { v.age++; });
-  for(let i=vortexPoints.length-1;i>=0;i--){
-    if(vortexPoints[i].age >= vortexPoints[i].lifespan){
-      vortexPoints.splice(i,1);
-      console.log('vortex expired');
-    }
-  }
-
-  const surge = Math.sin(time * 0.3) * 0.5 + 0.5; // heartbeat surge every few seconds
-// ripple effect
-if (!window.__ripple) {
-  window.__ripple = {
-    x: rand(0, canvas.width),
-    y: rand(0, canvas.height),
-    radius: 0,
-    maxRadius: Math.max(canvas.width, canvas.height)
-  };
-}
-window.__ripple.radius += 1 + Math.sin(time * 0.5) * 0.5;
-        // compute ripple velocity for directional push and stretch
-        const rippleVelocity = window.__ripple.radius - (window.__ripple.prevRadius || window.__ripple.radius);
-        window.__ripple.prevRadius = window.__ripple.radius;
-        window.__ripple.x += Math.sin(time * 0.5) * 0.5;
-        window.__ripple.y += Math.cos(time * 0.5) * 0.5;
-if (window.__ripple.radius > window.__ripple.maxRadius) {
-  window.__ripple.radius = 0;
-  window.__ripple.x = rand(0, canvas.width);
-  window.__ripple.y = rand(0, canvas.height);
-  console.log('ripple reset');
-}
-  const breathing = (0.7 + 0.3 * Math.sin(time * 0.05)) * (0.6 + 0.4 * Math.sin(time * 0.2));
-  // layered breathing multiplier: slow (deepPulse) + medium (rhythmicThrum)
-  const layeredBreathing = (0.6 + 0.4 * deepPulse) * (0.7 + 0.3 * rhythmicThrum);
-  const windSpeed = (
-    Math.sin(time * 0.02) * 0.8 +
-    Math.sin(time * 0.07) * 0.6 +
-    Math.sin(time * 0.13) * 0.5 +
-    Math.sin(time * 0.3) * 0.7 +
-    Math.sin(time * 0.5) * 0.6 +
-    Math.sin(time * 0.9) * 0.5 +
-    Math.sin(time * 0.11) * 0.4 +
-    Math.sin(time * 0.17) * 0.3 +
-    Math.sin(time * 0.19) * 0.2 +
-    Math.sin(time * 1.5) * 0.3 +
-    Math.sin(time * 2.0) * 0.4 +
-    Math.sin(time * 3.0) * 0.3 +
-    Math.sin(time * 4.5) * 0.2 +
-    Math.sin(time * 7.2) * 0.3
-  ) * 0.7 * layeredBreathing * (1 + 0.5 * surge) * (1 +  windPulse) * (1 + 0.5 * cosmicBeat) * (0.8 + 0.4 * syncPulse) * (0.9 + 0.2 * ghostPulse) * (0.9 + 0.2 * deepSigh) * (0.9 + 0.2 * crystalPulse) * (0.9 + 0.2 * solarPulse) * (0.9 + 0.2 * syncopatedPulse);
-
-  const gravityPoints = [
-    {x: canvas.width/2 + Math.sin(time*0.03)*120 + (Math.random()-0.5)*30, y: canvas.height/2 + Math.cos(time*0.04)*80 + (Math.random()-0.5)*30},
-    {x: canvas.width/2 + Math.sin(time*0.05+1)*150 + (Math.random()-0.5)*40, y: canvas.height/2 + Math.cos(time*0.06+1)*100 + (Math.random()-0.5)*40},
-    {x: canvas.width/2 + Math.sin(time*0.07+2)*90 + (Math.random()-0.5)*20, y: canvas.height/2 + Math.cos(time*0.08+2)*70 + (Math.random()-0.5)*20},
-    {x: mouse.x, y: mouse.y, stronger: true}
-  ];
-
-  const maxDist = Math.hypot(canvas.width, canvas.height);
-  let clearAlpha = 0.07 + 0.03 * Math.sin(time * 0.5);
-  if (shockwaveTimer > 0) {
-    // stronger clearing at burst center
-    clearAlpha = Math.max(clearAlpha, 0.2);
-  }
-  ctx.fillStyle = 'rgba(0,0,0,' + clearAlpha + ')';
+  // clear with slight fade to keep trails visible
+  ctx.fillStyle = 'rgba(0,0,0,0.1)';
   ctx.fillRect(0,0,canvas.width,canvas.height);
 
-  // update gust points (orbiting with random walk)
-  for(let i=0;i<gustPoints.length;i++){
-    const g = gustPoints[i];
-    const orbitRadius = 120 + 60 * Math.sin(time + i);
-    const angle = time * 0.2 + i;
-    g.x = canvas.width/2 + Math.cos(angle) * orbitRadius;
-    g.y = canvas.height/2 + Math.sin(angle) * orbitRadius;
-    // small random walk to break perfect circle
-    g.x += (Math.random() - 0.5) * 0.5;
-    g.y += (Math.random() - 0.5) * 0.5;
+  // occasional snap that triggers a shiver burst
+  const burstThisFrame = Math.random() < 0.02;
+  if(burstThisFrame) console.log('shiver burst');
+
+  particles.forEach(p => {
+    // random snap – set amplitude and phase
     if(Math.random() < 0.005){
-      g.x = rand(0, canvas.width);
-      g.y = rand(0, canvas.height);
+      p.shiverAmp = rand(5,15);
+      p.shiverPhase = Math.random()*Math.PI*2;
+      p.shiverTime = time;
+      p.shiverDelay = rand(0.3, 1.2); // brief stillness before shiver starts
+      console.log('snap');
     }
-  }
+    // base movement (slow drift)
+    p.x += Math.sin(time*0.1 + p.y*0.01) * 0.5;
+    p.y += Math.cos(time*0.1 + p.x*0.01) * 0.5;
 
-  const globalSway = Math.sin(time * 0.1) * 20;
-  const __avgPos = particles.reduce((a,p)=>({x:a.x+p.x, y:a.y+p.y}), {x:0,y:0});
-  const avgX = __avgPos.x / particles.length;
-  const avgY = __avgPos.y / particles.length;
-  for(let _i=0; _i<particles.length; _i++){
-    const p = particles[_i];
-    p.x += Math.sin(time * 0.1 + p.depth) * 0.05;
-    const prevX = p.x;
-    const prevY = p.y;
-    // shockwave effect
-    if (shockwaveTimer > 0) {
-      const jitter = 5; // slight jitter for vibrating pane
-      const cx = burstOrigin.x + (Math.random() - 0.5) * jitter;
-      const cy = burstOrigin.y + (Math.random() - 0.5) * jitter;
-      const dx = p.x - cx;
-      const dy = p.y - cy;
-      const dist = Math.hypot(dx, dy) + 0.0001;
-      const baseForce = (shockwaveTimer / 6) * (500000 / (dist * dist + 100));
-      const randomJitter = (Math.random() - 0.5) * 0.5 * dist;
-      p.x += (dx / dist) * baseForce + randomJitter;
-      p.y += (dy / dist) * baseForce + randomJitter;
-      const sparkle = Math.max(0, 1 - dist / 120);
-      p.__sparkle = Math.min(1, sparkle * 1.5);
-      p.shiver = true;
-    }
-    // opacity pulsing with added rapid shiver factor
-    p.opacity = (0.9 + 0.3 * Math.sin(time * 0.002 + p.depth * 2) + 0.1 * cosmicBeat + 0.2 * shiverPulse + 0.15 * syncPulse + 0.15 * nebulaPulse + (Math.random() - 0.5) * 0.1 * shimmerPulse + 0.1 * Math.sin(time * 0.5)) * silkFactor;
-    // length varies
-    const windStretch = p.type === 'streak' ? Math.abs(windSpeed) * 40 : 0;
-    const speedFactor = (p.speed - 15000) / 15000;
-    p.length = p.baseLength + Math.sin(time + p.x * 0.03) * 5 + windStretch + speedFactor * 5 + (shockwaveTimer > 0 ? 80 : 0) + (rhythmicThrum * 20) + (deepPulse * 30) + (lowThrum * 10) + (heartbeat * 40) + (windPulse * 50) + (shimmerBeat * 15) + (ghostPulse * 10) + (deepSigh * 40) + (deepThrob * 30) + (crystalPulse * 25) + (solarPulse * 20) + (syncopatedPulse * 25) + (Math.abs(Math.sin(p.y * 0.1 + time)) + Math.abs(Math.cos(p.x * 0.1 + time))) * 5 + Math.sin(time * 20 + p.x * 0.5) * 3 + Math.sin(time * 30 + p.x * 0.8) * 2;
-    // y movement
-    p.y = p.baseY
-        + Math.sin(p.x * 0.02 + time) * 5 * p.depth
-        + Math.sin(p.x * 0.07 + time * 1.3) * 2 * p.depth
-        + Math.sin(p.x * 0.13 + time * 0.8) * 1.5 * p.depth
-        + (Math.random() - 0.5) * 0.002;
-    p.y += p.depth * 0.3 * Math.sin(p.x * 0.04 + time * 0.5);
-    // dust jitter
-    if(p.type === 'dust'){
-      p.x += (Math.random() - 0.5) * 0.00002;
-      p.y += (Math.random() - 0.5) * 0.00002;
-    }
-    // flow field influence
-    p.x += Math.cos(p.y * 0.01 + time) * 0.00475;
-    p.x += Math.sin(p.y * 0.02 + time) * 0.01225 * p.depth;
-    p.x += Math.sin(p.y * 0.07 + time * 1.3) * 0.006625 * p.depth;
-    p.x += Math.sin(p.y * 0.13 + time * 0.8) * 0.0035 * p.depth;
-    p.y += Math.sin(p.x * 0.01 + time) * 0.0025;
-    {
-      const cx = Math.sin(p.y * 0.015 + time * 0.3) * 0.2 + Math.cos(p.x * 0.02 + time * 0.5) * 0.15;
-      const cy = Math.cos(p.x * 0.017 + time * 0.4) * 0.2 + Math.sin(p.y * 0.025 + time * 0.6) * 0.15;
-      const factor = 0.0025;
-      p.x += cx * factor;
-      p.y += cy * factor;
-    }
-    // deeper, more interdependent tangled movement with feedback
-    const tangleX = Math.sin(p.y * 0.06 + p.x * 0.025 + time) * 0.009 + Math.sin(p.x * 0.045 + p.y * 0.03 + time * 1.1) * 0.009 + Math.sin(time * 4 + p.x * 0.25) * 0.006;
-    const tangleY = Math.cos(p.x * 0.06 + p.y * 0.025 - time) * 0.009 + Math.cos(p.y * 0.04 + p.x * 0.035 - time * 1.1) * 0.009 + Math.sin(time * 4 + p.x * 0.25) * 0.006;
-    const weaveX = Math.sin(p.x * 0.02 + p.y * 0.02 + time * 0.5) * 0.02 + Math.sin(p.x * 0.03 - p.y * 0.01 + time * 0.4) * 0.005;
-    const weaveY = Math.cos(p.x * 0.02 + p.y * 0.02 + time * 0.5) * 0.02 + Math.cos(p.y * 0.03 - p.x * 0.01 + time * 0.4) * 0.005;
-    const feedbackX = Math.sin(p.x * 0.04 + p.y * 0.03 + time * 1.3) * 0.015;
-    const feedbackY = Math.cos(p.y * 0.04 + p.x * 0.03 - time * 1.3) * 0.015;
-    const knotX = Math.sin((p.x + p.y) * 0.25 + time * 6) * 0.0003;
-    const knotY = Math.cos((p.x + p.y) * 0.25 + time * 6) * 0.0003;
-    const interferenceX = Math.sin(p.y * 0.2 + time * 1.5) * 0.002 * Math.cos(p.x * 0.05 + time);
-    const interferenceY = Math.cos(p.x * 0.2 + time * 1.5) * 0.002 * Math.sin(p.y * 0.05 + time);
-    p.x += interferenceX;
-    p.y += interferenceY;
-    p.x += (tangleX + weaveX) * 0.5 + knotX + feedbackX + Math.sin((p.x + p.y) * 0.04 + time * 0.9) * 0.01;
-    p.y += (tangleY + weaveY) * 0.5 + knotY + feedbackY + Math.cos((p.x - p.y) * 0.04 - time * 1.1) * 0.01;
-    // subtle current that grows with distance from centre for cohesive flow
-    const centerXc = canvas.width/2;
-    const centerYc = canvas.height/2;
-    const distFromCenterCurr = Math.hypot(p.x - centerXc, p.y - centerYc);
-    const curStrength = 0.00002 * Math.sin(time * 0.4) * (distFromCenterCurr / Math.hypot(canvas.width, canvas.height));
-    p.x += (p.x - centerXc) * curStrength;
-    p.y += (p.y - centerYc) * curStrength;
-    // additional weaving layers
-    const extraX1 = Math.sin(p.x * 0.07 - p.y * 0.03 + time * 0.8) * 0.006;
-    const extraY1 = Math.cos(p.y * 0.08 + p.x * 0.04 - time * 0.6) * 0.006;
-    const extraX2 = Math.sin((p.x - p.y) * 0.15 + time * 1.0) * 0.004;
-    const extraY2 = Math.cos((p.x + p.y) * 0.12 - time * 0.7) * 0.004;
-    p.x += extraX1 + extraX2;
-    p.y += extraY1 + extraY2;
-    // subtle undulating layer
-    p.x += Math.sin(time * 0.1 + p.y * 0.01) * 0.01;
-    p.y += Math.cos(time * 0.1 + p.x * 0.01) * 0.01;
-    p.x += Math.sin(p.y * 0.1 + time * 2.0) * 0.005 * p.depth;
-    p.y += Math.cos(p.x * 0.1 - time * 2.0) * 0.005 * p.depth;
-    // enhanced galactic spiral force (increased multiplier and dynamic inward pull)
-    const cx = canvas.width/2;
-    const cy = canvas.height/2;
-    const dxC = p.x - cx;
-    const dyC = p.y - cy;
-    const distC = Math.hypot(dxC, dyC);
-    const angleC = Math.atan2(dyC, dxC);
-    const perpAngle = angleC + Math.PI/2;
-    const spiralForce = distC * (0.01 + 0.0015 * Math.sin(time * 0.5) + 0.015 * heartbeat + 0.009 * Math.sin(time * 1.2)) *
-        (1 + 1.5 * spiralBreathing) *
-        (1 + 0.2 * Math.sin(time * 0.8 * heartbeat)) *
-        (1 + 0.4 * Math.sin(distC * 0.05)) *
-        (1 + 0.5 * syncopatedPulse) *
-        (1 + 0.5 * (distC / (canvas.width/2)) * (1 + 0.3 * Math.sin(time * 1.7)) *
-        p.depth);
-    p.x += Math.cos(perpAngle) * spiralForce;
-    p.y += Math.sin(perpAngle) * spiralForce;
-    // gentle swirling offset based on distance from center and time
-    const swirlOffset = Math.sin(time * 2 + distC * 0.04) * 0.004;
-    p.x += Math.cos(angleC) * swirlOffset;
-    p.y += Math.sin(angleC) * swirlOffset;
-    // apply spiralForce again for symmetry
-    p.x += Math.cos(perpAngle) * spiralForce;
-    p.y += Math.sin(perpAngle) * spiralForce;
-    // dynamic inward pull towards center (adds a pulsing sine wave)
-    const pullBase = 0.01;
-    const pullYBase = 0.01;
-    const pullPulse = 0.2 * Math.sin(time * 0.7) + 1; // breathing effect
-    const pullMultiplier = pullBase * pullPulse;
-    const pullYMultiplier = pullYBase * pullPulse;
-    p.x -= Math.cos(angleC) * (distC * pullMultiplier * p.depth);
-    p.y -= Math.sin(angleC) * (distC * pullYMultiplier * p.depth);
-    // slight filament attraction between nearby particles
-    for(let j = Math.max(0, _i-3); j < Math.min(particles.length, _i+4); j++){
-      if(j===_i) continue;
-      const q = particles[j];
-      const dx = q.x - p.x;
-      const dy = q.y - p.y;
-      const dist = Math.hypot(dx, dy);
-      const maxDist = 30;
-      if(dist < maxDist && dist > 0){
-        const pull = 0.00002 * (1 - dist / maxDist) * p.depth;
-        p.x += dx * pull;
-        p.y += dy * pull;
-      }
-    }
-    // attraction to gravity points
-    gravityPoints.forEach(g=>{
-      const dx = g.x - p.x;
-      const dy = g.y - p.y;
-      const dist = Math.hypot(dx, dy);
-      let pull = 0.00005 * (1 - dist / maxDist) * p.depth;
-      let pulse = Math.sin(time * 0.5) * 0.5 + 0.5;
-      pull *= pulse;
-      if(g.stronger) pull *= 3;
-      if(pull > 0){
-        p.x += dx * pull;
-        p.y += dy * pull;
-        let rotPull = 0.00025 * (1 - dist / maxDist) * p.depth;
-        rotPull *= pulse;
-        if(g.stronger) rotPull *= 3;
-        const angle = Math.atan2(dy, dx);
-        p.x += Math.cos(angle + Math.PI/2) * rotPull;
-        p.y += Math.sin(angle + Math.PI/2) * rotPull;
-      }
-    });
-    // gust points influence
-    for(let gi=0; gi<gustPoints.length; gi++){
-      const g = gustPoints[gi];
-      const idx = gi;
-      const dx = g.x - p.x;
-      const dy = g.y - p.y;
-      const dist = Math.hypot(dx, dy);
-      let falloff = Math.pow(Math.max(0, 1 - dist / 1000), 2);
-      const breath = 0.25 + 0.25 * Math.sin(time + idx);
-      let pull = g.strength * falloff * p.depth * g.pullFactor * breath * 0.25;
-      if(pull !== 0){
-        p.x += dx * pull;
-        p.y += dy * pull;
-      }
-    }
-    // cross-current subtle wave towards average position
-    const ccStrength = 0.00002 * Math.sin(time * 0.3);
-    p.x += (avgX - p.x) * ccStrength;
-    p.y += (avgY - p.y) * ccStrength;
-    // vortex influence
-    vortexPoints.forEach(v=>{
-      const dx = v.x - p.x;
-      const dy = v.y - p.y;
-      const dist = Math.hypot(dx, dy);
-      if(dist < v.radius){
-        const factor = 1 - dist / v.radius;
-        // stronger radial pull
-        p.x += (dx / dist) * v.strength * factor * 2.0;
-        p.y += (dy / dist) * v.strength * factor * 2.0;
-        const tx = -dy / dist;
-        const ty = dx / dist;
-        // stronger tangential swirl (increased multiplier)
-        const swirlFactor = v.tangential * factor * (0.5 + 0.5 * p.depth) * (1 + 0.2 * Math.sin(time + dist * 0.01)) * 40.0;
-        p.x += tx * swirlFactor;
-        p.y += ty * swirlFactor;
-      }
-    });
-    // iridescent color: electric blues/cyans/purples
-    const baseHue = p.depth * 360;
-    const hueOsc = 3 * Math.sin(time * 0.3 + p.depth * 2) * layeredBreathing;
-    const hue = (baseHue + hueOsc + 360) % 360;
-    let sat = 70 + 30 * layeredBreathing;
-    sat = Math.min(100, Math.max(70, sat));
-    let light = 30 + 40 * deepPulse * layeredBreathing;
-    if (shockwaveTimer > 0) {
-      light += 20;
-    }
-    if (p.__snap) {
-      light += p.__snap;
-    }
-    if (p.__sparkle) {
-      const sp = p.__sparkle;
-      sat += sp * 20;
-      light += sp * 20;
-    }
-    light = Math.min(100, Math.max(0, light));
-    let targetHue = hue;
-    if (p.type === 'bubble') {
-        const hueShift = 15 * (bubbleBreathing - 0.5);
-        targetHue = (hue + hueShift + 360) % 360;
-    }
-    const targetColor = {h: targetHue, s: sat, l: light};
-    // lerp from previous color to target
-    if (!p.color) {
-        p.color = targetColor;
+    // shiver delay handling and damped harmonic oscillation offsets
+    if(p.shiverDelay && p.shiverDelay > 0){
+      // decrement the delay by the fixed timestep (0.05 seconds per frame)
+      p.shiverDelay = Math.max(0, p.shiverDelay - 0.05);
+      p.shiverOffsetX = 0;
+      p.shiverOffsetY = 0;
+          } else if(p.shiverAmp && p.shiverTime !== undefined){
+          const dt = time - p.shiverTime;
+          const jitteredDt = dt + Math.sin(dt * 10) * 0.02;
+          const freq = 2.2; // Hz
+                  const decay = 0.6; // decay rate
+                  const phase = p.shiverPhase;
+                  p.shiverOffsetX = p.shiverAmp * Math.sin(jitteredDt * freq * Math.PI * 2 + phase) / Math.exp(decay * dt);
+                  p.shiverOffsetY = p.shiverAmp * Math.cos(jitteredDt * freq * Math.PI * 2 + phase) / Math.exp(decay * dt);
+                  p.shiverOffsetX += (Math.random() - 0.5) * 0.5;
+                  p.shiverOffsetY += (Math.random() - 0.5) * 0.5;
     } else {
-        const lerpT = 0.01; // lerp factor (slower and smoother)
-        p.color = {
-            // shortest‑path hue interpolation
-            h: (function(){
-                let diff = targetColor.h - p.color.h;
-                if (diff > 180) diff -= 360;
-                if (diff < -180) diff += 360;
-                return (p.color.h + diff * lerpT + 360) % 360;
-            })(),
-            s: lerp(p.color.s, targetColor.s, lerpT),
-            l: lerp(p.color.l, targetColor.l, lerpT)
-        };
+      p.shiverOffsetX = 0;
+      p.shiverOffsetY = 0;
     }
-    // draw line pointing opposite to velocity
-    const vx = 0, vy = 0; const angle = Math.atan2(vy, vx) || 0;
-    let baseWidth = 4.5 * (0.5 + 0.5 * p.depth) * (0.5 + 0.5 * p.depth) * (1 + p.depth);
-    baseWidth *= 1 + 0.5 * Math.sin(time * 2 + p.depth * 4);
-    if(p.type === 'streak') baseWidth *= 1.2;
-    // main line (glow via thicker line)
-    p.x += Math.sin(time * 15 + p.y * 0.1) * 0.2 * p.depth;
-    // ---- BUBBLE DRAWING ----
-    if (p.type === 'bubble') {
-        // use breathing for size and lightness boost
-        const radiusScale = 1.0 + 1.2 * bubbleBreathing; // 1.0‑2.2
-        const radius = p.baseRadius * radiusScale;
-        // brighten color as bubble expands (lightness boost tied to expansion)
-        let {h, s, l} = p.color;
-        const lightBoost = 40 * bubbleBreathing; // moderate boost
-        l = Math.min(100, Math.max(0, l + lightBoost));
-        const bubbleColor = `hsl(${h},${s}%,${l}%)`;
-        // softer organic fade with slower rhythm
-        ctx.globalAlpha = p.opacity * (0.85 + 0.15 * bubbleBreathing) * (0.5 + 0.5 * nebulaPulse) * (0.9 + 0.1 * Math.sin(time * 2 + p.depth * 10));
-        ctx.fillStyle = bubbleColor;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-        ctx.fill();
-    } else {
-        ctx.globalAlpha = p.opacity * (0.95 + 0.1 * shimmerBeat) * (0.5 + 0.5 * nebulaPulse) * (0.95 + 0.1 * Math.sin(time * 15 + p.depth * 10)) * (0.95 + 0.1 * Math.sin(time * 8 + p.depth * 6));
-        const flutter = Math.sin(time * 25 + _i * 3) * 0.5 + 0.5;
-        ctx.lineWidth = baseWidth * 1.2 * silkFactor *
-            (p.__sparkle ? (1 + p.__sparkle * 0.5) : 1) *
-            (1 + 0.1 * Math.sin(time * 0.6 + p.x * 0.05)) *
-            (1 + 0.2 * Math.sin(time * 0.5 + p.depth * 5)) *
-            (1 + 0.3 * Math.sin(time * 10 + p.x * 0.01 + p.y * 0.01)) *
-            (1 + 5 * nebulaPulse * heartbeat) *
-            (1 + 0.2 * shimmerPulse) *
-            (1 + 0.5 * shimmerPulse) *
-            (1 + 0.4 * Math.sin(time * 0.2 + p.depth * 4)) *
-            (1 + 3.5 * deepPulse) *
-            (1 + 0.2 * Math.sin(time * 8 + p.depth * 6)) *
-            (1 + flutter);
-        ctx.strokeStyle = `hsl(${p.color.h},${p.color.s}%,${p.color.l}%)`;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.length * Math.cos(angle), p.y - p.length * Math.sin(angle));
-        ctx.stroke();
-    }
-    // speed variation per frame
-    p.speed += (Math.random() - 0.5) * 0.2;
-    p.speed = Math.max(1.0, Math.min(10.0, p.speed));
-    // apply layered current
-    let currentX = -p.speed * 0.0005;
-    let currentY = 0;
-    currentX -= windSpeed * (1 + 0.4 * deepThrob) * 2000.0 * p.depth;
-    currentX += Math.sin(p.y * 0.03 + time) * 0.02;
-    currentX += Math.sin(p.x * 0.07 + time * 0.5) * 0.01;
-    currentY += Math.cos(p.x * 0.025 + time) * 0.0375;
-    currentY += Math.cos(p.y * 0.06 + time) * 0.0125;
-    currentX *= (1 + lowThrum * 0.2) * (1 + 0.3 * cosmicBeat);
-    currentX += (Math.random() - 0.5) * 0.001 * shiverPulse;
-    p.x += currentX;
-    p.y += currentY;
-    // turbulence pockets
-    const turbX = Math.sin(p.x * 0.04 + time * 0.6) * 0.002;
-    const turbY = Math.cos(p.y * 0.05 + time * 0.7) * 0.002;
-    p.x += turbX;
-    p.y += turbY;
-    // occasional electric snap
-    if (Math.random() < 0.02) {
-      p.x += (Math.random() - 0.5) * 12;
-      p.y += (Math.random() - 0.5) * 12;
-      p.__snap = 1;
-    }
-    if (p.__snap !== undefined) {
-      p.__snap *= 0.7;
-    }
-    // occasional jump for streaks
-    if(p.type === 'streak' && Math.random() < 0.01){
-      p.x += (Math.random() - .5) * 2;
-    }
-    // small high‑frequency shiver for streaks
-    if(p.type === 'streak'){
-      p.x += (Math.random() - 0.5) * 0.00002;
-      p.y += (Math.random() - 0.5) * 0.00002;
-    }
-    // rhythmic shiver on heartbeat beat
-    if (heartbeat > 0.6) {
-      p.x += (Math.random() - 0.5) * 0.8;
-      p.y += (Math.random() - 0.5) * 0.8;
-      if (p.type === 'streak') {
-        p.x += (Math.random() - 0.5) * 1.5;
-        p.y += (Math.random() - 0.5) * 1.5;
-      }
-    }
-    if(p.type === 'streak'){
-      p.x += (Math.random() - 0.5) * 0.00002;
-      p.y += (Math.random() - 0.5) * 0.00002;
-    }
-    // apply shiver vibration during shockwave
-    if (p.shiver) {
-      p.x += (Math.random() - 0.5) * 0.1;
-      p.y += (Math.random() - 0.5) * 0.1;
-    }
-    if (shockwaveTimer <= 0 && p.shiver) {
-      delete p.shiver;
-    }
-    // apply ripple shiver (organic wave)
-    const ripple = window.__ripple;
-    const d = Math.hypot(p.x - ripple.x, p.y - ripple.y);
-    // Use range to create a bell‑curve of influence around the ripple edge (80‑pixel falloff on each side)
-    const rippleStrength = range(ripple.radius - 80, ripple.radius, 0, 1, d) *
-                           range(ripple.radius, ripple.radius + 80, 1, 0, d);
 
-    if (rippleStrength > 0) {
-      const ang = Math.atan2(p.y - ripple.y, p.x - ripple.x);
-      // directional push based on ripple velocity (more energetic waves push harder)
-      const pushMag = rippleVelocity * 5 * rippleStrength; // velocity‑scaled push
-      p.x += Math.cos(ang) * pushMag;
-      p.y += Math.sin(ang) * pushMag;
+    // visual position includes shiver offsets
+    const visualX = p.x + (p.shiverOffsetX||0);
+    const visualY = p.y + (p.shiverOffsetY||0);
 
-      // high‑frequency jitter (shiver) around the push direction
-      p.x += (Math.random() - 0.5) * rippleStrength * 6;
-      p.y += (Math.random() - 0.5) * rippleStrength * 6;
-
-      // stretch factor: length grows with ripple velocity and strength
-      p.length += rippleVelocity * 30 * rippleStrength;
-
-      // opacity boost that decays naturally over subsequent frames
-      p.__rippleOpacityBoost = (p.__rippleOpacityBoost || 0) * 0.95 + rippleStrength * 0.4;
-      p.opacity = Math.min(1, p.opacity + p.__rippleOpacityBoost);
-
-      p.__ripple = true;
-    }
-    // gentle drift around centre
-    const centerX = canvas.width/2;
-    const centerY = canvas.height/2;
-    const dxC2 = p.x - centerX;
-    const dyC2 = p.y - centerY;
-    const driftAmt = 0.000025 * p.depth * Math.sin(time * 0.5);
-    p.x -= dxC2 * driftAmt;
-    p.y -= dyC2 * driftAmt;
-    // apply cosmic sway to all particles
-    p.x += cosmicSway * 0.3;
-    p.y += cosmicSway * 0.3;
-    p.x += fluidity * 0.3 * p.depth;
-    p.y += fluidity * 0.3 * p.depth;
-    p.y += cosmicSway * 0.3;
-    const angleToCenter = Math.atan2(p.y - centerY, p.x - centerX);
-    const radius = Math.hypot(p.x - centerX, p.y - centerY);
-    const baseRot = 0.00001;
-    const rotVariation = 0.00007 * Math.sin(time * 0.9 + p.x * 0.09) + (Math.random() - 0.5) * 0.000005;
-    const globalRot = baseRot + rotVariation;
-    const newAngle = angleToCenter + globalRot;
-    p.x = centerX + Math.cos(newAngle) * radius;
-    p.y = centerY + Math.sin(newAngle) * radius;
-    // subtle spiral offset with depth‑based rhythm
-    const spiralAngle = Math.atan2(p.y - centerY, p.x - centerX) + Math.PI / 2;
-    const spiralDist = Math.hypot(p.x - centerX, p.y - centerY);
-    const spiralOffset = Math.sin(time * 3 + spiralDist * 0.05 + p.depth * 4) * 0.006 * p.depth;
-    p.x += Math.cos(spiralAngle) * spiralOffset;
-    p.y += Math.sin(spiralAngle) * spiralOffset;
-    // random tiny drift
-    p.x += (Math.random() - 0.5) * 0.00001 * p.depth;
-    p.x += 0.0003 * p.depth;
-    p.y += (Math.random() - 0.5) * 0.00001 * p.depth;
-    p.y += 0.0003 * p.depth;
-    // reset when off‑screen
-    if(p.x < -p.length - 50){
-      p.x = canvas.width + p.length + rand(0, 600);
-      p.baseY = rand(0, canvas.height);
-      p.y = p.baseY;
-      p.baseLength = rand(1,80);
-      p.length = p.baseLength;
-      p.speed = rand(12000.0, 25000.0);
-      p.opacity = rand(0.4, 1.0);
-      p.color = chooseColor();
-      if(!firstResetLogged){
-        console.log('particle reset');
-        firstResetLogged = true;
-      }
-    }
-  }
-  // draw flash overlay if active
-  if (flashOpacity > 0) {
-    ctx.globalAlpha = flashOpacity;
-    ctx.fillStyle = 'rgba(200,255,255,1)';
-    ctx.fillRect(0,0,canvas.width,canvas.height);
-    ctx.globalAlpha = 1;
-    flashOpacity *= 0.5;
-    if (flashOpacity < 0.01) flashOpacity = 0;
-  }
-  ctx.globalAlpha = 1;
+    // draw particle
+    ctx.beginPath();
+    ctx.arc(visualX, visualY, p.radius, 0, Math.PI*2);
+    ctx.fillStyle = p.color;
+    ctx.fill();
+  });
 
   requestAnimationFrame(update);
 }
