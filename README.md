@@ -1,6 +1,6 @@
 # stardust_wind
 
-Testing the organic hesitation of the shivering stardust; mirroring the tremor of a maple twig\.
+Implementing nonlinear damping and Van der Pol oscillators to create organic stutter and hesitation in the stardust movement\.
 
 ---
 

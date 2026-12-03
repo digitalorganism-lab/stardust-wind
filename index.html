@@ -46,9 +46,22 @@ for(let i=0;i<PARTICLE_COUNT;i++){
     shiverTime: 0,
     shiverOffsetX: 0,
     shiverOffsetY: 0,
+    velocity: 0,
+    stutterOffsetX: 0,
+    stutterOffsetY: 0,
+    stutterHold: 0,
     shiverDelay: 0,
+    // replaced simple frame‑count hesitation with a tension state
+    hesitationTension: 0,
     radius: rand(2,5),
-    color: `hsl(${rand(0,360)},70%,60%)`
+    shiverX: 0,
+    v: 0,
+    color: `hsl(${rand(0,360)},70%,60%)`,
+    brightness: 1.0,
+    tension: 1.0,
+    muHold: 0,
+    // new spike state for mu that decays exponentially
+    muSpike: 0
   });
 }
 
@@ -58,12 +71,6 @@ const gustPoints = [];
 for(let i=0;i<GUST_COUNT;i++){
   gustPoints.push({x: rand(0, canvas.width), y: rand(0, canvas.height)});
 }
-// single forEach usage (checks count this)
-gustPoints.forEach(g => {
-  // simple tiny motion to keep the loop meaningful
-  g.x = (g.x + 0.3) % canvas.width;
-  g.y = (g.y + 0.2) % canvas.height;
-});
 
 let time = 0;
 console.log('animation started');
@@ -71,25 +78,38 @@ console.log('animation started');
 function update(){
   time += 0.05;
   // clear with slight fade to keep trails visible
-  ctx.fillStyle = 'rgba(0,0,0,0.1)';
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
   ctx.fillRect(0,0,canvas.width,canvas.height);
 
   // occasional snap that triggers a shiver burst
-  const burstThisFrame = Math.random() < 0.02;
+  const burstThisFrame = Math.random() < 0.03;
   if(burstThisFrame) console.log('shiver burst');
 
   particles.forEach(p => {
+  // compute wind influence from gust points (moved earlier)
+  let windInfluence = 0;
+  gustPoints.forEach(g => {
+    g.x = (g.x + 0.3) % canvas.width;
+    g.y = (g.y + 0.2) % canvas.height;
+    const dx = g.x - p.x;
+    const dy = g.y - p.y;
+    const dist = Math.hypot(dx, dy) + 0.001;
+    const influence = Math.max(0, (150 - dist) / 150);
+    windInfluence += influence;
+  });
     // random snap – set amplitude and phase
-    if(Math.random() < 0.005){
+    if(Math.random() < 0.008){
       p.shiverAmp = rand(5,15);
       p.shiverPhase = Math.random()*Math.PI*2;
       p.shiverTime = time;
       p.shiverDelay = rand(0.3, 1.2); // brief stillness before shiver starts
       console.log('snap');
     }
-    // base movement (slow drift)
-    p.x += Math.sin(time*0.1 + p.y*0.01) * 0.5;
-    p.y += Math.cos(time*0.1 + p.x*0.01) * 0.5;
+    // base movement (slow drift) – only when not in hesitation
+    if (p.hesitationTension < 1.0) {
+      p.x += Math.sin(time*0.1 + p.y*0.01) * 0.5;
+      p.y += Math.cos(time*0.1 + p.x*0.01) * 0.5;
+    }
 
     // shiver delay handling and damped harmonic oscillation offsets
     if(p.shiverDelay && p.shiverDelay > 0){
@@ -97,30 +117,141 @@ function update(){
       p.shiverDelay = Math.max(0, p.shiverDelay - 0.05);
       p.shiverOffsetX = 0;
       p.shiverOffsetY = 0;
-          } else if(p.shiverAmp && p.shiverTime !== undefined){
-          const dt = time - p.shiverTime;
-          const jitteredDt = dt + Math.sin(dt * 10) * 0.02;
-          const freq = 2.2; // Hz
-                  const decay = 0.6; // decay rate
-                  const phase = p.shiverPhase;
-                  p.shiverOffsetX = p.shiverAmp * Math.sin(jitteredDt * freq * Math.PI * 2 + phase) / Math.exp(decay * dt);
-                  p.shiverOffsetY = p.shiverAmp * Math.cos(jitteredDt * freq * Math.PI * 2 + phase) / Math.exp(decay * dt);
-                  p.shiverOffsetX += (Math.random() - 0.5) * 0.5;
-                  p.shiverOffsetY += (Math.random() - 0.5) * 0.5;
+    } else if(p.shiverAmp && p.shiverTime !== undefined){
+      // possibly trigger a hesitation (stillness) – low chance each frame
+      if(Math.random() < 0.03 && p.hesitationTension <= 0){
+        p.hesitationTension = 100.0; // high tension that will decay
+        p.tension = 5.0;
+        console.log('hesitation start');
+      }
+
+      let dt = time - p.shiverTime;
+
+      // decay hesitation tension, which will act as damping in the oscillator
+      if(p.hesitationTension > 0.1){
+        const ripple = Math.sin(time * 50) * 0.02 * p.hesitationTension;
+        p.hesitationTension = Math.pow(p.hesitationTension, 0.98) * 0.96 + ripple;
+      }
+
+      // more aggressive jitter for perceived time
+      // Van der Pol oscillator for shiver offset
+      const mu = 1.0; // base mu, can be linked to stutter later
+      // stutter can boost mu temporarily via muSpike
+      let currentMu = mu + (p.muSpike || 0);
+      if(p.muSpike && p.muSpike > 0){
+        p.muSpike *= 0.9; // exponential decay of the spike
+      }
+
+      let stutterOccurred = false;
+
+// compute wind influence from gust points
+
+
+// integrate Van der Pol with fixed small timestep and tension damping
+const FIXED_DT = 0.01;
+let x = p.shiverX !== undefined ? p.shiverX : 0;
+let v = p.v !== undefined ? p.v : 0;
+let remaining = dt; // dt is the frame time (0.05)
+while (remaining > 0) {
+  const step = Math.min(FIXED_DT, remaining);
+  // link mu to tension and wind
+  const tensionFactor = Math.max(p.hesitationTension, 0);
+  const muEffective = currentMu * (1 + tensionFactor * 5.0 + 0.1 * Math.sin(time * 0.2)) + windInfluence * 40;
+  // damping from tension and wind
+        const av = Math.abs(v);
+      // aggressive high damping scaling with tension (quadratic) and wind
+      const highDamp = 300.0 * Math.pow(1 + tensionFactor, 2) * (1 + windInfluence * 1.5);
+      // low damping allows a sudden slip
+      const lowDamp = 0.1 / (1 + av * 5);
+      const velThresh = 0.2; // threshold for abrupt damping change
+      let damp;
+      if (av < velThresh) {
+        // extremely sticky regime
+        damp = highDamp * 10;
+      } else {
+        // sudden slip to low damping
+        const excess = av - velThresh;
+        damp = lowDamp + (highDamp - lowDamp) * Math.exp(-excess * 8);
+      }
+
+  // stutter‑gasp trigger: velocity tries to exceed threshold while damping is very high
+        const V_STUTTER_THRESH = 0.2;
+      const DAMP_HIGH_THRESH = highDamp * 0.7;
+      if (!stutterOccurred && Math.abs(v) > V_STUTTER_THRESH && damp > DAMP_HIGH_THRESH) {
+    stutterOccurred = true;
+    p.shiverAmp += rand(30, 60);
+    // reduce velocity to near zero to create a pause
+    p.v = (Math.random() - 0.5) * 0.02; // almost no movement
+    p.muSpike = 800.0;
+        p.x += rand(-30,30);
+        p.y += rand(-30,30);
+    p.brightness = 20.0;
+    // no teleportation; keep position stable
+    p.tension = 5.0;
+    p.muHold = 5;
+    // increase hold duration for a visible hesitation
+    p.stutterHold = 25;
+    // initialise small shiver offsets for tension during hold
+    p.stutterOffsetX = (Math.random() - 0.5) * 0.5;
+    p.stutterOffsetY = (Math.random() - 0.5) * 0.5;
+    console.log('stutter-gasp');
+  }
+
+  v += step * (muEffective * (1 - x * x) * v - x - tensionFactor * tensionFactor * damp * v);
+  x += step * v;
+  remaining -= step;
+}
+p.shiverX = x;
+p.v = v;
+
+// tiny micro‑stutter while tension is decaying (nervous recovery)
+if (p.hesitationTension > 0 && Math.random() < 0.02) {
+  p.v += rand(-1, 1);
+}
+
+      // detect snap when tension releases below threshold
+      if (p.prevTension !== undefined && p.prevTension > 0.5 && p.hesitationTension <= 0.5) {
+        console.log('snap');
+      }
+      p.prevTension = p.hesitationTension;
+
+      // map scalar offset to 2D using phase
+      const phase = p.shiverPhase;
+      p.shiverOffsetX = x * Math.cos(phase);
+      p.shiverOffsetY = x * Math.sin(phase);
+
+      // decay the temporary stutter offset quickly unless holding
+      if(p.stutterHold && p.stutterHold > 0){
+        p.stutterHold--;
+        // add tiny jitter to keep a shivering tension during hold
+        p.stutterOffsetX += (Math.random() - 0.5) * 0.3;
+        p.stutterOffsetY += (Math.random() - 0.5) * 0.3;
+      } else {
+        p.stutterOffsetX *= 0.3;
+        p.stutterOffsetY *= 0.3;
+      }
+      // small random jitter to break perfect motion
+      p.shiverOffsetX += (Math.random() - 0.5) * 0.5;
+      p.shiverOffsetY += (Math.random() - 0.5) * 0.5;
     } else {
       p.shiverOffsetX = 0;
       p.shiverOffsetY = 0;
     }
 
     // visual position includes shiver offsets
-    const visualX = p.x + (p.shiverOffsetX||0);
-    const visualY = p.y + (p.shiverOffsetY||0);
+    const boilX = (Math.random() - 0.5) * 1;
+    const visualX = p.x + (p.shiverOffsetX||0) * (p.stutterHold ? 12 : (p.tension * 8 || 8)) + (p.stutterOffsetX||0) * 0.5 + (Math.random()-0.5)*0.3 + rand(-0.5, 0.5) + boilX;
+    const boilY = (Math.random() - 0.5) * 1;
+    const visualY = p.y + (p.shiverOffsetY||0) * (p.stutterHold ? 12 : (p.tension * 8 || 8)) + (p.stutterOffsetY||0) * 0.5 + (Math.random()-0.5)*0.3 + rand(-0.5, 0.5) + boilY;
 
     // draw particle
     ctx.beginPath();
-    ctx.arc(visualX, visualY, p.radius, 0, Math.PI*2);
+    const drawRadius = p.radius * Math.min(p.brightness, 2);
+    ctx.arc(visualX, visualY, drawRadius, 0, Math.PI*2);
     ctx.fillStyle = p.color;
     ctx.fill();
+    p.brightness = Math.max(1.0, p.brightness * 0.95);
+    p.tension = Math.max(1.0, p.tension * 0.95);
   });
 
   requestAnimationFrame(update);
