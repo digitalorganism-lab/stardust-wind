@@ -1,6 +1,6 @@
 # stardust_wind
 
-Implementing nonlinear damping and Van der Pol oscillators to create organic stutter and hesitation in the stardust movement\.
+Implementing threshold\-based jitter and stick\-slip friction to simulate the stutter of a maple twig\.
 
 ---
 
